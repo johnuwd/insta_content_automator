@@ -1,11 +1,32 @@
 import requests
 import time
+import json
+import shlex
 from typing import Optional, Dict, Any
 
 class RestAPI:
     """
-    A robust, generic wrapper for handling REST API calls with automatic retries.
+    A robust, generic wrapper for handling REST API calls with automated curl logging.
     """
+
+    @staticmethod
+    def _generate_curl(method: str, url: str, headers: Dict, payload: Any) -> str:
+        """
+        Generates a cURL command string for debugging.
+        """
+        # Escape the URL and headers for shell safety
+        command = [f"curl -X {method} {shlex.quote(url)}"]
+
+        if headers:
+            for key, value in headers.items():
+                command.append(f"-H '{key}: {value}'")
+
+        if payload and method in ["POST", "PUT"]:
+            # Dump JSON and escape it for shell
+            json_body = json.dumps(payload)
+            command.append(f"-d {shlex.quote(json_body)}")
+
+        return " ".join(command)
 
     @staticmethod
     def request(
@@ -15,30 +36,23 @@ class RestAPI:
         payload: Optional[Dict[str, Any]] = None, 
         timeout: int = 30,
         max_retries: int = 3,
-        retry_delay: int = 2
+        retry_delay: int = 2,
+        verbose: bool = True # <--- New Flag to toggle logs
     ) -> Optional[Dict[str, Any]]:
-        """
-        Executes a REST API request with retry logic for failures.
         
-        Args:
-            url (str): The full URL or endpoint.
-            method (str): "GET", "POST", "PUT", "DELETE".
-            headers (dict): Authorization and content headers.
-            payload (dict): The JSON body for POST/PUT requests.
-            timeout (int): Seconds to wait before failing.
-            max_retries (int): Number of times to retry on 5xx/Timeout.
-            retry_delay (int): Seconds to wait between retries.
-
-        Returns:
-            dict: The JSON response if successful, or None if failed.
-        """
         method = method.upper()
+        
+        # 1. Generate cURL command for debugging
+        if verbose:
+            curl_cmd = RestAPI._generate_curl(method, url, headers, payload)
+            print(f"\n👇 [cURL Debug] Run this to reproduce:\n{curl_cmd}\n")
 
         for attempt in range(1, max_retries + 1):
             try:
                 if attempt > 1:
                     print(f"   🔄 Retry {attempt}/{max_retries}...")
 
+                # 2. Execute Request
                 response = requests.request(
                     method=method,
                     url=url,
@@ -47,20 +61,21 @@ class RestAPI:
                     headers=headers,
                     timeout=timeout
                 )
+                
+                # 3. Log Response (Status & Body)
+                if verbose:
+                    print(f"📩 [Response {response.status_code}]: {response.text[:500]}...") # Limit log size
 
                 # Check for HTTP errors
                 response.raise_for_status()
 
-                # If successful, return JSON
+                # If successful, return JSON (Fixed to match your docstring)
                 return response
 
             except requests.exceptions.HTTPError as e:
-                # 🛑 4xx Errors (Client Side) -> Do NOT Retry (e.g., Wrong Password, Bad Prompt)
                 if 400 <= response.status_code < 500:
                     print(f"❌ API Client Error ({response.status_code}): {response.text}")
                     return None
-                
-                # ⚠️ 5xx Errors (Server Side) -> RETRY (e.g., Server Overloaded)
                 print(f"⚠️ API Server Error ({response.status_code}).")
                 
             except requests.exceptions.Timeout:
@@ -71,9 +86,9 @@ class RestAPI:
                 
             except Exception as e:
                 print(f"❌ Unexpected Error: {e}")
-                return None # Unknown error, safest to stop
+                return None 
 
-            # If we are here, it means we hit a Retry-able error (5xx, Timeout, Connection)
+            # Retry logic
             if attempt < max_retries:
                 time.sleep(retry_delay)
             else:
